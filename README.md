@@ -110,9 +110,11 @@ golimiter.NewLeakyBucket(rate float64, burst int)
 ```
 
 ### GCRA (Generic Cell Rate Algorithm)
-Used by Redis. Efficient for high-throughput scenarios.
+Exact TAT-based scheduling with O(1) memory per key. The engine behind
+Redis rate limiters; ideal for high-throughput scenarios.
 ```go
-golimiter.NewGCRA(interval time.Duration, burst int)
+golimiter.NewGCRA(rate float64, burst int)
+// rate: sustained requests per second, burst: max burst size
 ```
 
 ## Storage Backends
