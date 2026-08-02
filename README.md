@@ -137,6 +137,31 @@ golimiter.New(
 
 ## Performance
 
+All benchmarks run on identical conditions: 100k req/s allowance, single
+key, 3 runs averaged (see `compare_bench_test.go`).
+
+### BenchmarkAll (allowed path, single key)
+
+| Algorithm | ns/op | B/op | allocs/op |
+|-----------|-------|------|-----------|
+| TokenBucket | 214 | 64 | 1 |
+| SlidingWindowLog | 240 | 66 | 1 |
+| SlidingWindowCounter | 276 | 64 | 1 |
+| LeakyBucket | 260 | 64 | 1 |
+| GCRA | 248 | 64 | 1 |
+
+### Parallel (1000 keys, 2 goroutines)
+
+| Algorithm | ns/op | B/op | allocs/op |
+|-----------|-------|------|-----------|
+| TokenBucket | 414 | 79 | 2 |
+| SlidingWindowLog | 755 | 141 | 2 |
+| SlidingWindowCounter | 439 | 79 | 2 |
+| LeakyBucket | 433 | 79 | 2 |
+| GCRA | 454 | 79 | 2 |
+
+### Legacy single-algorithm benchmarks
+
 ```
 BenchmarkTokenBucket_Allow-2          5269581    286 ns/op    64 B/op    1 allocs/op
 BenchmarkTokenBucket_AllowParallel-2  2510548    535 ns/op    77 B/op    2 allocs/op

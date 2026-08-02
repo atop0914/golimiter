@@ -10,7 +10,7 @@
 // Quick start:
 //
 //	limiter := golimiter.New(
-//	    golimiter.WithAlgorithm(golimiter.NewTokenBucket(100, time.Minute)),
+//	    golimiter.WithAlgorithm(golimiter.NewTokenBucket(100, 200)),
 //	    golimiter.WithStore(golimiter.NewMemoryStore()),
 //	)
 //	result, err := limiter.Allow(context.Background(), "user-123")

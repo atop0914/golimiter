@@ -37,9 +37,9 @@ type SlidingWindowCounter struct {
 
 // windowCounter holds the two fixed-window counters for a key.
 type windowCounter struct {
-	prevCount    int64 // counter for the previous complete window
-	currCount    int64 // counter for the current window
-	windowStart  int64 // start timestamp (UnixNano) of the current window
+	prevCount   int64 // counter for the previous complete window
+	currCount   int64 // counter for the current window
+	windowStart int64 // start timestamp (UnixNano) of the current window
 }
 
 // NewSlidingWindowCounter creates a new Sliding Window Counter algorithm.

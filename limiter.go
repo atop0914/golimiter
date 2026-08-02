@@ -46,10 +46,10 @@ func New(opts ...Option) (*Limiter, error) {
 	}
 
 	l := &Limiter{
-		opts:      o,
-		store:     o.Store,
-		algo:      o.Algorithm,
-		keyFunc:   o.KeyExtractor,
+		opts:        o,
+		store:       o.Store,
+		algo:        o.Algorithm,
+		keyFunc:     o.KeyExtractor,
 		cleanupDone: make(chan struct{}),
 	}
 

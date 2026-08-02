@@ -15,7 +15,7 @@ type MemoryStore struct {
 
 // memoryEntry represents a stored rate limit state with expiration.
 type memoryEntry struct {
-	state   *State
+	state     *State
 	expiresAt time.Time
 }
 
