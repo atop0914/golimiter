@@ -61,25 +61,60 @@ func main() {
 
 ## HTTP Middleware
 
+The `middleware/http` package provides a drop-in `net/http` middleware with
+standard rate limit response headers.
+
 ```go
 import (
     "net/http"
+
     "github.com/atop0914/golimiter"
-    "github.com/atop0914/golimiter/middleware/http"
+    httpmw "github.com/atop0914/golimiter/middleware/http"
 )
 
 func main() {
+    // 100 requests/sec, burst of 200
     limiter, _ := golimiter.New(
         golimiter.WithAlgorithm(golimiter.NewTokenBucket(100, 200)),
     )
     defer limiter.Close()
 
+    // Key by client IP, emit X-RateLimit-* headers, 429 + Retry-After on reject
+    mw := httpmw.New(limiter, httpmw.WithIPKey())
+
     mux := http.NewServeMux()
     mux.HandleFunc("/api/", handler)
 
-    // Wrap with rate limiter middleware
-    http.ListenAndServe(":8080", ratelimit.HTTPMiddleware(limiter)(mux))
+    http.ListenAndServe(":8080", mw.Handler(mux))
 }
+```
+
+### Options
+
+| Option | Description |
+|--------|-------------|
+| `WithIPKey(trustForwarded ...bool)` | Key by client IP; optionally trust `X-Forwarded-For` / `X-Real-IP` |
+| `WithHeaderKey(header string)` | Key by a request header (e.g. `X-API-Key`) |
+| `WithKeyExtractor(fn)` | Custom key extraction from `*http.Request` (e.g. per-tenant) |
+| `WithStatusCode(code)` | Status code for rejections (default `429`) |
+| `WithDenyHandler(fn)` | Custom rejection response, receives the `golimiter.Result` |
+| `WithLimitHeaders(bool)` | Enable/disable `X-RateLimit-*` headers (default on) |
+| `WithRetryAfter(bool)` | Enable/disable `Retry-After` on rejections (default on) |
+| `WithFailOpen(bool)` | Pass through when the limiter errors (default fail-closed 500) |
+
+Per-API-key limiting:
+
+```go
+mw := httpmw.New(limiter, httpmw.WithHeaderKey("X-API-Key"))
+```
+
+The resolved rate limit key is available to downstream handlers via
+`httpmw.KeyFromContext(r.Context())`.
+
+Compatible with any router that accepts `func(http.Handler) http.Handler`:
+
+```go
+r.Use(mw.Middleware) // chi, gorilla/mux, etc.
 ```
 
 ## Algorithms
