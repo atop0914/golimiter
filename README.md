@@ -117,6 +117,58 @@ Compatible with any router that accepts `func(http.Handler) http.Handler`:
 r.Use(mw.Middleware) // chi, gorilla/mux, etc.
 ```
 
+## Framework Middleware
+
+First-class adapters for Gin, Echo and Fiber live in **separate nested modules**
+under `middleware/`, so the core library keeps a zero-dependency `go.mod`. Each
+adapter exposes the same option set as the `http` middleware, so behaviour and
+headers (`X-RateLimit-*`, `Retry-After`) are identical across frameworks.
+
+```go
+import (
+    "github.com/atop0914/golimiter"
+    ginmw   "github.com/atop0914/golimiter/middleware/gin"
+    echomw  "github.com/atop0914/golimiter/middleware/echo"
+    fibermw "github.com/atop0914/golimiter/middleware/fiber"
+)
+```
+
+### Gin
+
+```go
+limiter, _ := golimiter.New(golimiter.WithAlgorithm(golimiter.NewTokenBucket(100, 200)))
+
+r := gin.New()
+r.Use(ginmw.New(limiter, ginmw.WithIPKey())) // returns gin.HandlerFunc
+r.GET("/api", handler)
+```
+
+### Echo
+
+```go
+e := echo.New()
+e.Use(echomw.New(limiter, echomw.WithIPKey())) // returns echo.MiddlewareFunc
+e.GET("/api", handler)
+```
+
+### Fiber
+
+```go
+app := fiber.New()
+app.Use(fibermw.New(limiter, fibermw.WithIPKey())) // returns fiber.Handler
+app.Get("/api", handler)
+```
+
+### Options
+
+Each adapter accepts the same options, prefixed with the package name:
+`WithIPKey(trustForwarded ...bool)`, `WithHeaderKey(header)`, `WithKeyExtractor(fn)`,
+`WithStatusCode(code)`, `WithDenyHandler(fn)`, `WithLimitHeaders(bool)`,
+`WithRetryAfter(bool)`, `WithFailOpen(bool)`.
+
+The resolved rate limit key is exposed downstream via `ginmw.KeyFromContext(c)`,
+`echomw.KeyFromContext(c)` and `fibermw.KeyFromContext(c)`.
+
 ## Algorithms
 
 ### Token Bucket
