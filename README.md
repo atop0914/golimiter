@@ -169,6 +169,48 @@ Each adapter accepts the same options, prefixed with the package name:
 The resolved rate limit key is exposed downstream via `ginmw.KeyFromContext(c)`,
 `echomw.KeyFromContext(c)` and `fibermw.KeyFromContext(c)`.
 
+## gRPC Interceptor
+
+Server-side interceptors for both unary and streaming RPCs live in the
+`middleware/grpc` nested module (same zero-dependency-core pattern as the
+framework adapters). Rejected RPCs return `codes.ResourceExhausted` with a
+standard `RetryInfo` status detail, `x-ratelimit-*` response metadata and a
+`grpc-retry-pushback-ms` trailer, so gRPC-aware clients back off automatically.
+
+```go
+import (
+    "google.golang.org/grpc"
+
+    "github.com/atop0914/golimiter"
+    grpcmw "github.com/atop0914/golimiter/middleware/grpc"
+)
+
+limiter, _ := golimiter.New(golimiter.WithAlgorithm(golimiter.NewTokenBucket(100, 200)))
+
+mw := grpcmw.New(limiter, grpcmw.WithHeaderKey("x-api-key"))
+s := grpc.NewServer(
+    grpc.ChainUnaryInterceptor(mw.Unary()),
+    grpc.ChainStreamInterceptor(mw.Stream()),
+)
+```
+
+By default the full method name (`/pkg.Service/Method`) is the rate limit key;
+per-client limiting is one line away with `WithHeaderKey`. Available options:
+
+| Option | Description |
+|--------|-------------|
+| `WithKeyExtractor(fn)` | Custom extractor `func(ctx, fullMethod) string` |
+| `WithHeaderKey(header)` | Use a metadata value (e.g. `x-api-key`) as the key |
+| `WithCode(code)` | Status code for rejections (default `ResourceExhausted`) |
+| `WithDenyHandler(fn)` | Custom rejection handler (receives the `Result`) |
+| `WithLimitHeaders(bool)` | Toggle `x-ratelimit-*` response metadata (default on) |
+| `WithRetryAfter(bool)` | Toggle `retry-after` metadata + pushback trailer (default on) |
+| `WithFailOpen(bool)` | Pass through when the limiter errors / key is missing (default off) |
+
+The `RetryInfo` status detail carries the exact retry delay, and the
+`grpc-retry-pushback-ms` trailer gives grpc-go clients the native pushback
+signal. Streaming RPCs are checked once when the stream is opened.
+
 ## Algorithms
 
 ### Token Bucket
