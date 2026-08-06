@@ -256,13 +256,50 @@ golimiter.New(
 ```
 
 ### Redis (optional)
-```go
-import "github.com/atop0914/golimiter/store/redis"
 
-golimiter.New(
-    golimiter.WithStore(redis.NewStore(redisClient)),
+The Redis backend lives in the `store/redis` nested module, so the core keeps
+its zero-dependency `go.mod`. It implements the full `golimiter.Store`
+interface and works with standalone, cluster and ring clients
+(`redis.UniversalClient`).
+
+```go
+import (
+    "github.com/redis/go-redis/v9"
+    "github.com/atop0914/golimiter"
+    redisstore "github.com/atop0914/golimiter/store/redis"
 )
+
+rdb := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
+
+store := redisstore.New(rdb, redisstore.WithPrefix("app:ratelimit:"))
+
+limiter, _ := golimiter.New(
+    golimiter.WithAlgorithm(golimiter.NewSlidingWindowLog(time.Minute, 100)),
+    golimiter.WithStore(store),
+)
+defer limiter.Close() // also closes rdb
 ```
+
+#### Options
+
+| Option | Description |
+|--------|-------------|
+| `WithPrefix(prefix)` | Key namespace, default `"golimiter:"` (empty string disables) |
+| `WithEncoding(enc)` | State serialization: `"json"` (default, human-readable) or `"gob"` (compact binary) |
+
+#### Design notes
+
+- **Atomic counters** — `Increment` is a single Lua script that creates the
+  key with the initial value + TTL, or `INCR`s it and refreshes the TTL, in
+  one atomic step. A plain `INCR` + separate `EXPIRE` would race between the
+  two commands.
+- **TTL refresh** — active keys never expire mid-window: every `Increment`
+  refreshes the TTL. Sub-millisecond TTLs are rounded up to 1ms.
+- **State round-trip** — `State` (Count/Tokens/LastRefill/WindowStart/Metadata)
+  is serialized as JSON or gob. Counters written by `Increment` are kept as
+  native Redis integers and transparently read back as `State{Count: n}`.
+- **`ErrKeyNotFound`** — `Get` returns `golimiter.ErrKeyNotFound` for missing
+  or expired keys, identical to the in-memory store.
 
 ## Performance
 
