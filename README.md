@@ -301,6 +301,47 @@ defer limiter.Close() // also closes rdb
 - **`ErrKeyNotFound`** — `Get` returns `golimiter.ErrKeyNotFound` for missing
   or expired keys, identical to the in-memory store.
 
+## Observability
+
+GoLimiter ships two optional nested modules for production monitoring.
+Both integrate through the middleware result-observer hooks, so **blocked
+requests are observed too** — not just the ones that pass.
+
+### Prometheus metrics (`github.com/atop0914/golimiter/metrics`)
+
+Three metric families: `requests_total`, `blocked_total` (labelled by
+`key`/`algorithm`) and `request_duration_seconds` (histogram).
+
+```go
+import (
+    "net/http"
+    "github.com/atop0914/golimiter/metrics"
+)
+
+m := metrics.New(metrics.WithNamespace("myapp"))
+http.Handle("/metrics", m.Handler())
+// Wrap the limiter to record every check:
+limiter = metrics.Wrap(limiter, m)
+// Or wire via middleware: m.HTTPMiddlewareOption("token_bucket") /
+// m.GRPCObserver("token_bucket").
+```
+
+### OpenTelemetry tracing (`github.com/atop0914/golimiter/otel`)
+
+A `golimiter.allow` span is emitted per check with attributes
+`key`/`algorithm`/`allowed`/`limit`/`remaining`/`retry_after`/
+`check_latency_ms`. Being rate-limited is **not** an error — only store or
+algorithm failures mark the span failed, so dashboards don't light up red
+under normal throttling.
+
+```go
+import "github.com/atop0914/golimiter/otel"
+
+t := otel.New(limiter, otel.WithTracerProvider(tp))
+// t.HTTPMiddlewareOption("token_bucket") /
+// t.GRPCObserver("token_bucket") plug into the middleware.
+```
+
 ## Performance
 
 All benchmarks run on identical conditions: 100k req/s allowance, single
