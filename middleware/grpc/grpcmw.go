@@ -65,12 +65,13 @@ type Interceptor struct {
 
 // options holds the configurable interceptor behaviour.
 type options struct {
-	keyFunc      KeyExtractor
-	code         codes.Code
-	denyHandler  func(ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, result *golimiter.Result) (interface{}, error)
-	limitHeaders bool
-	retryAfter   bool
-	failOpen     bool
+	keyFunc        KeyExtractor
+	code           codes.Code
+	denyHandler    func(ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, result *golimiter.Result) (interface{}, error)
+	limitHeaders   bool
+	retryAfter     bool
+	failOpen       bool
+	resultObserver func(ctx context.Context, result *golimiter.Result, d time.Duration)
 }
 
 // Option configures an Interceptor.
@@ -162,6 +163,18 @@ func WithFailOpen(enabled bool) Option {
 	}
 }
 
+// WithResultObserver registers a callback invoked after every successful
+// rate limit check, for both allowed and rejected RPCs. It receives the
+// RPC context (with the rate limit key and result available via
+// KeyFromContext / ResultFromContext), the check result and the latency of
+// the check itself. This is the hook used by observability integrations
+// (metrics, tracing).
+func WithResultObserver(fn func(ctx context.Context, result *golimiter.Result, d time.Duration)) Option {
+	return func(o *options) {
+		o.resultObserver = fn
+	}
+}
+
 // MethodKey returns a KeyExtractor that uses the full method name as the
 // rate limit key, e.g. "/greeter.Greeter/SayHello".
 func MethodKey(ctx context.Context, fullMethod string) string {
@@ -199,12 +212,24 @@ func (i *Interceptor) Unary() grpc.UnaryServerInterceptor {
 			return nil, status.Error(codes.InvalidArgument, "rate limit key missing")
 		}
 
+		checkStart := time.Now()
 		result, err := i.limiter.Allow(ctx, key)
 		if err != nil {
 			if i.opts.failOpen {
 				return handler(ctx, req)
 			}
 			return nil, status.Error(codes.Internal, "rate limiter unavailable")
+		}
+
+		// Expose the result and key to downstream handlers and observability
+		// interceptors (metrics, tracing).
+		ctx = context.WithValue(ctx, rateLimitResultCtx{}, result)
+		ctx = context.WithValue(ctx, rateLimitKeyCtx{}, key)
+
+		// Notify the observer (metrics/tracing hooks) for allowed AND rejected
+		// RPCs, with the raw check latency.
+		if i.opts.resultObserver != nil {
+			i.opts.resultObserver(ctx, result, time.Since(checkStart))
 		}
 
 		if i.opts.limitHeaders {
@@ -239,12 +264,23 @@ func (i *Interceptor) Stream() grpc.StreamServerInterceptor {
 			return status.Error(codes.InvalidArgument, "rate limit key missing")
 		}
 
+		checkStart := time.Now()
 		result, err := i.limiter.Allow(ctx, key)
 		if err != nil {
 			if i.opts.failOpen {
 				return handler(srv, ss)
 			}
 			return status.Error(codes.Internal, "rate limiter unavailable")
+		}
+
+		// Expose the result and key to downstream handlers and
+		// observability interceptors (metrics, tracing).
+		ss = &wrappedServerStream{ServerStream: ss, ctx: context.WithValue(context.WithValue(ctx, rateLimitResultCtx{}, result), rateLimitKeyCtx{}, key)}
+
+		// Notify the observer (metrics/tracing hooks) for allowed AND
+		// rejected streams, with the raw check latency.
+		if i.opts.resultObserver != nil {
+			i.opts.resultObserver(ss.Context(), result, time.Since(checkStart))
 		}
 
 		if i.opts.limitHeaders {
@@ -311,4 +347,46 @@ func (i *Interceptor) rejectionStatus(result *golimiter.Result) *status.Status {
 		}
 	}
 	return st
+}
+
+// rateLimitResultCtx is the context key under which the rate limit result
+// of the current RPC is exposed to handlers and observability
+// interceptors (metrics, tracing).
+type rateLimitResultCtx struct{}
+
+// rateLimitKeyCtx is the context key under which the resolved rate limit
+// key of the current RPC is exposed to handlers and observability
+// interceptors (metrics, tracing).
+type rateLimitKeyCtx struct{}
+
+// KeyFromContext returns the rate limit key attached to the RPC context
+// by the interceptor, or "" if absent.
+func KeyFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(rateLimitKeyCtx{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
+// ResultFromContext returns the rate limit result attached to the RPC
+// context by the interceptor. The second return value is false when the
+// context was not produced by this interceptor (e.g. the RPC failed
+// before the limiter ran, or fail-open bypassed the limiter).
+func ResultFromContext(ctx context.Context) (*golimiter.Result, bool) {
+	if v, ok := ctx.Value(rateLimitResultCtx{}).(*golimiter.Result); ok {
+		return v, true
+	}
+	return nil, false
+}
+
+// wrappedServerStream injects a context carrying the rate limit result
+// into a server stream.
+type wrappedServerStream struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+// Context returns the wrapped context.
+func (w *wrappedServerStream) Context() context.Context {
+	return w.ctx
 }

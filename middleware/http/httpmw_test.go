@@ -305,6 +305,69 @@ func TestMiddleware_KeyInContext(t *testing.T) {
 	}
 }
 
+func TestMiddleware_ResultInContext(t *testing.T) {
+	mw := New(newTestLimiter(t, 1, 1), WithHeaderKey("X-User"))
+
+	var gotResult *golimiter.Result
+	var gotOK bool
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotResult, gotOK = ResultFromContext(r.Context())
+		w.WriteHeader(http.StatusOK)
+	})
+
+	req := func() *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("X-User", "bob")
+		return r
+	}
+
+	// Allowed request.
+	rec := httptest.NewRecorder()
+	mw.Handler(next).ServeHTTP(rec, req())
+	if !gotOK || gotResult == nil || !gotResult.Allowed {
+		t.Fatalf("allowed: ok=%v result=%+v, want allowed result", gotOK, gotResult)
+	}
+	if gotResult.Limit != 1 {
+		t.Errorf("allowed result limit = %d, want 1", gotResult.Limit)
+	}
+
+	// Rejected request: the deny path does not reach next, but the result
+	// must still be observable via the observer hook below.
+	rec = httptest.NewRecorder()
+	mw.Handler(next).ServeHTTP(rec, req())
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("rejected status = %d, want 429", rec.Code)
+	}
+}
+
+func TestMiddleware_ResultObserverFiresOnAllowAndReject(t *testing.T) {
+	var calls []bool
+	mw := New(newTestLimiter(t, 1, 1),
+		WithHeaderKey("X-User"),
+		WithResultObserver(func(r *http.Request, result *golimiter.Result, d time.Duration) {
+			calls = append(calls, result.Allowed)
+		}))
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	req := func() *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("X-User", "carol")
+		return r
+	}
+
+	mw.Handler(next).ServeHTTP(httptest.NewRecorder(), req()) // allowed
+	mw.Handler(next).ServeHTTP(httptest.NewRecorder(), req()) // rejected
+
+	if len(calls) != 2 {
+		t.Fatalf("observer called %d times, want 2", len(calls))
+	}
+	if calls[0] != true || calls[1] != false {
+		t.Errorf("observer sequence = %v, want [true false]", calls)
+	}
+}
+
 func TestMiddleware_PathKey(t *testing.T) {
 	mw := New(newTestLimiter(t, 100, 1), WithKeyExtractor(PathKey()))
 

@@ -59,6 +59,7 @@ type options struct {
 	retryAfter     bool
 	trustForwarded bool
 	failOpen       bool
+	resultObserver func(r *http.Request, result *golimiter.Result, d time.Duration)
 }
 
 // Option configures a Middleware.
@@ -161,6 +162,18 @@ func WithRetryAfter(enabled bool) Option {
 	}
 }
 
+// WithResultObserver registers a callback invoked after every successful
+// rate limit check, for both allowed and rejected requests. It receives
+// the request (with the rate limit key and result available via
+// KeyFromContext / ResultFromContext), the check result and the latency of
+// the check itself. This is the hook used by observability integrations
+// (metrics, tracing).
+func WithResultObserver(fn func(r *http.Request, result *golimiter.Result, d time.Duration)) Option {
+	return func(o *options) {
+		o.resultObserver = fn
+	}
+}
+
 // WithFailOpen controls the behaviour when the limiter itself returns an
 // error (e.g. an empty key). With fail-open the request passes through;
 // with fail-closed (the default) it gets a 500 response.
@@ -200,6 +213,7 @@ func (m *Middleware) serveHTTP(w http.ResponseWriter, r *http.Request, next http
 		return
 	}
 
+	checkStart := time.Now()
 	result, err := m.limiter.Allow(r.Context(), key)
 	if err != nil {
 		if m.opts.failOpen {
@@ -208,6 +222,16 @@ func (m *Middleware) serveHTTP(w http.ResponseWriter, r *http.Request, next http
 		}
 		http.Error(w, "rate limiter unavailable", http.StatusInternalServerError)
 		return
+	}
+
+	// Expose the result to downstream handlers, observability middleware
+	// (metrics, tracing) and custom deny handlers.
+	r = r.WithContext(context.WithValue(r.Context(), rateLimitResultCtx{}, result))
+
+	// Notify the observer (metrics/tracing hooks) for allowed AND rejected
+	// requests, with the raw check latency.
+	if m.opts.resultObserver != nil {
+		m.opts.resultObserver(r, result, time.Since(checkStart))
 	}
 
 	if m.opts.limitHeaders {
@@ -302,6 +326,11 @@ func PathKey() KeyExtractor {
 // key is exposed to downstream handlers.
 type rateLimitKeyCtx struct{}
 
+// rateLimitResultCtx is the context key under which the rate limit result
+// of the current request is exposed to downstream handlers and
+// observability middleware (metrics, tracing).
+type rateLimitResultCtx struct{}
+
 // KeyFromContext returns the rate limit key attached to the request context
 // by the middleware, or "" if absent.
 func KeyFromContext(ctx context.Context) string {
@@ -309,4 +338,15 @@ func KeyFromContext(ctx context.Context) string {
 		return v
 	}
 	return ""
+}
+
+// ResultFromContext returns the rate limit result attached to the request
+// context by the middleware. The second return value is false when the
+// context was not produced by this middleware (e.g. the request failed
+// before the limiter ran, or fail-open bypassed the limiter).
+func ResultFromContext(ctx context.Context) (*golimiter.Result, bool) {
+	if v, ok := ctx.Value(rateLimitResultCtx{}).(*golimiter.Result); ok {
+		return v, true
+	}
+	return nil, false
 }

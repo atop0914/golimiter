@@ -3,6 +3,7 @@ package grpcmw
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -297,5 +298,98 @@ func TestRejectionStatus_RetryDelayRounding(t *testing.T) {
 	want := &durationpb.Duration{Seconds: 1, Nanos: 0}
 	if ri.RetryDelay.Seconds != want.Seconds || ri.RetryDelay.Nanos != want.Nanos {
 		t.Fatalf("RetryDelay = %v, want %v", ri.RetryDelay, want)
+	}
+}
+
+func TestUnary_ResultObserver(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		calls []bool
+	)
+	i := New(newTestLimiter(t, 1, 1),
+		WithResultObserver(func(ctx context.Context, result *golimiter.Result, d time.Duration) {
+			mu.Lock()
+			calls = append(calls, result.Allowed)
+			mu.Unlock()
+			if d < 0 {
+				t.Errorf("observer latency = %v, want >= 0", d)
+			}
+			// The observer must see the same context values exposed to
+			// handlers (key + result).
+			if got := KeyFromContext(ctx); got != "/s.M" {
+				t.Errorf("KeyFromContext = %q, want %q", got, "/s.M")
+			}
+			if got, ok := ResultFromContext(ctx); !ok || got != result {
+				t.Errorf("ResultFromContext not visible in observer, ok=%v", ok)
+			}
+		}),
+	)
+	if _, err := unaryCall(t, i, context.Background(), "/s.M"); err != nil {
+		t.Fatalf("first call should be allowed: %v", err)
+	}
+	if _, err := unaryCall(t, i, context.Background(), "/s.M"); err == nil {
+		t.Fatal("second call should be rejected")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 2 {
+		t.Fatalf("observer calls = %d, want 2", len(calls))
+	}
+	if calls[0] != true || calls[1] != false {
+		t.Fatalf("observer results = %v, want [true false]", calls)
+	}
+}
+
+func TestUnary_ResultFromContextInHandler(t *testing.T) {
+	// The handler (and downstream interceptors) must be able to read the
+	// rate limit result and key from the request context.
+	i := New(newTestLimiter(t, 10, 10))
+	info := &grpc.UnaryServerInfo{FullMethod: "/s.M"}
+	var gotResult *golimiter.Result
+	var gotKey string
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		gotResult, _ = ResultFromContext(ctx)
+		gotKey = KeyFromContext(ctx)
+		return "ok", nil
+	}
+	if _, err := i.Unary()(context.Background(), "req", info, handler); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if gotKey != "/s.M" {
+		t.Fatalf("KeyFromContext = %q, want %q", gotKey, "/s.M")
+	}
+	if gotResult == nil || !gotResult.Allowed {
+		t.Fatalf("ResultFromContext = %+v, want allowed result", gotResult)
+	}
+}
+
+func TestStream_ResultObserver(t *testing.T) {
+	var calls []bool
+	i := New(newTestLimiter(t, 1, 1),
+		WithResultObserver(func(ctx context.Context, result *golimiter.Result, d time.Duration) {
+			calls = append(calls, result.Allowed)
+			if _, ok := ResultFromContext(ctx); !ok {
+				t.Error("ResultFromContext not visible in stream observer")
+			}
+		}),
+	)
+	info := &grpc.StreamServerInfo{FullMethod: "/s.M"}
+	handler := func(srv interface{}, ss grpc.ServerStream) error {
+		if _, ok := ResultFromContext(ss.Context()); !ok {
+			t.Error("ResultFromContext not visible in stream handler")
+		}
+		return nil
+	}
+	if err := i.Stream()(nil, &fakeServerStream{ctx: context.Background()}, info, handler); err != nil {
+		t.Fatalf("first stream should be allowed: %v", err)
+	}
+	if err := i.Stream()(nil, &fakeServerStream{ctx: context.Background()}, info, handler); err == nil {
+		t.Fatal("second stream should be rejected")
+	}
+	if len(calls) != 2 {
+		t.Fatalf("observer calls = %d, want 2", len(calls))
+	}
+	if calls[0] != true || calls[1] != false {
+		t.Fatalf("observer results = %v, want [true false]", calls)
 	}
 }
