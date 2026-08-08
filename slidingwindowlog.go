@@ -2,6 +2,7 @@ package golimiter
 
 import (
 	"context"
+	"math"
 	"sync"
 	"time"
 )
@@ -31,6 +32,7 @@ type SlidingWindowLog struct {
 	maxReqs    int64
 	windowSize time.Duration
 	logs       map[string][]time.Time
+	rules      *RuleRegistry // optional per-key overrides
 }
 
 // NewSlidingWindowLog creates a new Sliding Window Log algorithm.
@@ -50,10 +52,20 @@ func (sw *SlidingWindowLog) Allow(_ context.Context, key string, _ Store) (*Resu
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
 
+	// Resolve effective limits: per-key rule overrides the defaults.
+	// Window algorithms derive rate from maxReqs/windowSize, so a rule
+	// overrides maxReqs with its Burst field.
+	maxReqs := sw.maxReqs
+	if sw.rules != nil {
+		if r, ok := sw.rules.Lookup(key); ok {
+			maxReqs = int64(r.Burst)
+		}
+	}
+
 	now := time.Now()
 
 	// If maxReqs is 0 or negative, deny all requests.
-	if sw.maxReqs <= 0 {
+	if maxReqs <= 0 {
 		return &Result{
 			Allowed:    false,
 			Limit:      0,
@@ -87,21 +99,21 @@ func (sw *SlidingWindowLog) Allow(_ context.Context, key string, _ Store) (*Resu
 
 		return &Result{
 			Allowed:   true,
-			Limit:     sw.maxReqs,
-			Remaining: sw.maxReqs - 1,
+			Limit:     maxReqs,
+			Remaining: maxReqs - 1,
 			Reset:     now.Add(sw.windowSize),
 		}, nil
 	}
 
-	if int64(len(log)) < sw.maxReqs {
+	if int64(len(log)) < maxReqs {
 		// Allow: add current timestamp.
 		log = append(log, now)
 		sw.logs[key] = log
 
 		return &Result{
 			Allowed:   true,
-			Limit:     sw.maxReqs,
-			Remaining: sw.maxReqs - int64(len(log)),
+			Limit:     maxReqs,
+			Remaining: maxReqs - int64(len(log)),
 			Reset:     log[0].Add(sw.windowSize),
 		}, nil
 	}
@@ -115,7 +127,7 @@ func (sw *SlidingWindowLog) Allow(_ context.Context, key string, _ Store) (*Resu
 
 	return &Result{
 		Allowed:    false,
-		Limit:      sw.maxReqs,
+		Limit:      maxReqs,
 		Remaining:  0,
 		Reset:      oldestAllowed,
 		RetryAfter: retryAfter,
@@ -138,4 +150,36 @@ func (sw *SlidingWindowLog) MaxRequests() int64 {
 // WindowSize returns the configured sliding window duration.
 func (sw *SlidingWindowLog) WindowSize() time.Duration {
 	return sw.windowSize
+}
+
+// SetRate updates the maximum requests per window at runtime (hot reload).
+// The rate is interpreted as requests per window: maxReqs = ceil(rate).
+// Callers using window sizes other than 1s should compute the equivalent
+// maxReqs themselves and use SetBurst instead.
+func (sw *SlidingWindowLog) SetRate(rate float64) error {
+	if rate <= 0 {
+		return ErrInvalidConfig
+	}
+	sw.mu.Lock()
+	sw.maxReqs = int64(math.Ceil(rate))
+	sw.mu.Unlock()
+	return nil
+}
+
+// SetBurst updates the maximum requests per window at runtime (hot reload).
+func (sw *SlidingWindowLog) SetBurst(burst int) error {
+	if burst < 1 {
+		return ErrInvalidConfig
+	}
+	sw.mu.Lock()
+	sw.maxReqs = int64(burst)
+	sw.mu.Unlock()
+	return nil
+}
+
+// SetRules installs (or clears with nil) the per-key rule registry.
+func (sw *SlidingWindowLog) SetRules(rules *RuleRegistry) {
+	sw.mu.Lock()
+	sw.rules = rules
+	sw.mu.Unlock()
 }

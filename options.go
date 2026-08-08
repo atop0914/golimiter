@@ -29,6 +29,12 @@ type Options struct {
 
 	// OnAllowed is called when a request is allowed.
 	OnAllowed func(ctx context.Context, key string, result *Result)
+
+	// RuleRegistry holds per-key rate limit override rules
+	// (e.g. VIP users get a higher quota). Rules are consulted on every
+	// Allow call and take precedence over the default rate/burst.
+	// Only algorithms implementing RuleAware support rules.
+	RuleRegistry *RuleRegistry
 }
 
 // Option is a function that configures Options.
@@ -73,6 +79,16 @@ func WithOnRejected(fn func(ctx context.Context, key string, result *Result)) Op
 func WithOnAllowed(fn func(ctx context.Context, key string, result *Result)) Option {
 	return func(o *Options) {
 		o.OnAllowed = fn
+	}
+}
+
+// WithRuleRegistry installs a per-key rule registry on the limiter.
+// Rules grant matching keys their own rate/burst (e.g. VIP users a
+// higher quota) and take precedence over the default limits.
+// Requires an algorithm that implements RuleAware (all built-ins do).
+func WithRuleRegistry(rules *RuleRegistry) Option {
+	return func(o *Options) {
+		o.RuleRegistry = rules
 	}
 }
 

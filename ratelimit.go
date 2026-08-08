@@ -60,6 +60,33 @@ type Store interface {
 // This allows per-user, per-IP, per-API-key rate limiting.
 type KeyExtractor func(ctx context.Context) string
 
+// Configurable marks an algorithm whose parameters can be updated at
+// runtime (hot reload) without rebuilding the limiter. All built-in
+// algorithms implement this interface.
+//
+// SetRate and SetBurst take effect atomically for subsequent requests.
+// Existing per-key state self-corrects (token buckets refill at the new
+// rate, capacities are clamped), so no state reset is required.
+type Configurable interface {
+	// SetRate updates the sustained rate (requests/tokens per second).
+	// Returns ErrInvalidConfig for non-positive rates.
+	SetRate(rate float64) error
+
+	// SetBurst updates the burst capacity. For window-based algorithms
+	// this is the maximum requests per window.
+	// Returns ErrInvalidConfig for bursts < 1.
+	SetBurst(burst int) error
+}
+
+// RuleAware marks an algorithm that supports per-key rule overrides
+// (see RuleRegistry). Built-in algorithms implement this so that keys
+// matching a rule use the rule's rate/burst instead of the defaults.
+type RuleAware interface {
+	// SetRules installs (or replaces, or clears with nil) the rule
+	// registry consulted on every Allow call.
+	SetRules(rules *RuleRegistry)
+}
+
 // Result represents the outcome of a rate limit check.
 type Result struct {
 	// Allowed indicates whether the request is permitted.

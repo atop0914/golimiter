@@ -33,6 +33,7 @@ type SlidingWindowCounter struct {
 	maxReqs    int64
 	windowSize time.Duration
 	buckets    map[string]*windowCounter
+	rules      *RuleRegistry // optional per-key overrides
 }
 
 // windowCounter holds the two fixed-window counters for a key.
@@ -61,12 +62,22 @@ func (sw *SlidingWindowCounter) Allow(_ context.Context, key string, _ Store) (*
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
 
+	// Resolve effective limits: per-key rule overrides the defaults.
+	// Window algorithms derive rate from maxReqs/windowSize, so a rule
+	// overrides maxReqs with its Burst field.
+	maxReqs := sw.maxReqs
+	if sw.rules != nil {
+		if r, ok := sw.rules.Lookup(key); ok {
+			maxReqs = int64(r.Burst)
+		}
+	}
+
 	now := time.Now()
 	windowSizeNano := sw.windowSize.Nanoseconds()
 	windowStart := (now.UnixNano() / windowSizeNano) * windowSizeNano
 
 	// If maxReqs is 0 or negative, deny all requests.
-	if sw.maxReqs <= 0 {
+	if maxReqs <= 0 {
 		return &Result{
 			Allowed:    false,
 			Limit:      0,
@@ -88,8 +99,8 @@ func (sw *SlidingWindowCounter) Allow(_ context.Context, key string, _ Store) (*
 
 		return &Result{
 			Allowed:   true,
-			Limit:     sw.maxReqs,
-			Remaining: sw.maxReqs - 1,
+			Limit:     maxReqs,
+			Remaining: maxReqs - 1,
 			Reset:     time.Unix(0, windowStart).Add(sw.windowSize),
 		}, nil
 	}
@@ -112,14 +123,14 @@ func (sw *SlidingWindowCounter) Allow(_ context.Context, key string, _ Store) (*
 
 	estimated := float64(bc.prevCount)*(1.0-weight) + float64(bc.currCount)
 
-	if estimated < float64(sw.maxReqs) {
+	if estimated < float64(maxReqs) {
 		// Allow: increment current counter.
 		bc.currCount++
 
 		return &Result{
 			Allowed:   true,
-			Limit:     sw.maxReqs,
-			Remaining: int64(math.Floor(float64(sw.maxReqs) - estimated - 1.0)),
+			Limit:     maxReqs,
+			Remaining: int64(math.Floor(float64(maxReqs) - estimated - 1.0)),
 			Reset:     time.Unix(0, bc.windowStart).Add(sw.windowSize),
 		}, nil
 	}
@@ -133,7 +144,7 @@ func (sw *SlidingWindowCounter) Allow(_ context.Context, key string, _ Store) (*
 
 	return &Result{
 		Allowed:    false,
-		Limit:      sw.maxReqs,
+		Limit:      maxReqs,
 		Remaining:  0,
 		Reset:      resetTime,
 		RetryAfter: retryAfter,
@@ -156,4 +167,36 @@ func (sw *SlidingWindowCounter) MaxRequests() int64 {
 // WindowSize returns the configured sliding window duration.
 func (sw *SlidingWindowCounter) WindowSize() time.Duration {
 	return sw.windowSize
+}
+
+// SetRate updates the maximum requests per window at runtime (hot reload).
+// The rate is interpreted as requests per window: maxReqs = ceil(rate).
+// Callers using window sizes other than 1s should compute the equivalent
+// maxReqs themselves and use SetBurst instead.
+func (sw *SlidingWindowCounter) SetRate(rate float64) error {
+	if rate <= 0 {
+		return ErrInvalidConfig
+	}
+	sw.mu.Lock()
+	sw.maxReqs = int64(math.Ceil(rate))
+	sw.mu.Unlock()
+	return nil
+}
+
+// SetBurst updates the maximum requests per window at runtime (hot reload).
+func (sw *SlidingWindowCounter) SetBurst(burst int) error {
+	if burst < 1 {
+		return ErrInvalidConfig
+	}
+	sw.mu.Lock()
+	sw.maxReqs = int64(burst)
+	sw.mu.Unlock()
+	return nil
+}
+
+// SetRules installs (or clears with nil) the per-key rule registry.
+func (sw *SlidingWindowCounter) SetRules(rules *RuleRegistry) {
+	sw.mu.Lock()
+	sw.rules = rules
+	sw.mu.Unlock()
 }

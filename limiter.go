@@ -26,6 +26,10 @@ type Limiter struct {
 	algo    Algorithm
 	keyFunc KeyExtractor
 
+	// rules is the per-key override registry (nil if not configured).
+	rulesMu sync.RWMutex
+	rules   *RuleRegistry
+
 	// cleanup
 	cleanupTicker *time.Ticker
 	cleanupDone   chan struct{}
@@ -50,7 +54,15 @@ func New(opts ...Option) (*Limiter, error) {
 		store:       o.Store,
 		algo:        o.Algorithm,
 		keyFunc:     o.KeyExtractor,
+		rules:       o.RuleRegistry,
 		cleanupDone: make(chan struct{}),
+	}
+
+	// Install the per-key rule registry if the algorithm supports it.
+	if o.RuleRegistry != nil {
+		if ra, ok := o.Algorithm.(RuleAware); ok {
+			ra.SetRules(o.RuleRegistry)
+		}
 	}
 
 	// Start cleanup goroutine if interval is set.
@@ -111,6 +123,54 @@ func (l *Limiter) Store() Store {
 	return l.store
 }
 
+// SetRate hot-reloads the sustained rate without rebuilding the limiter.
+// It requires the underlying algorithm to implement Configurable
+// (all built-in algorithms do); otherwise ErrInvalidConfig is returned.
+//
+// The change is atomic and applies to subsequent requests. Existing
+// per-key state self-corrects at the new rate.
+func (l *Limiter) SetRate(rate float64) error {
+	c, ok := l.algo.(Configurable)
+	if !ok {
+		return ErrInvalidConfig
+	}
+	return c.SetRate(rate)
+}
+
+// SetBurst hot-reloads the burst capacity without rebuilding the limiter.
+// It requires the underlying algorithm to implement Configurable
+// (all built-in algorithms do); otherwise ErrInvalidConfig is returned.
+func (l *Limiter) SetBurst(burst int) error {
+	c, ok := l.algo.(Configurable)
+	if !ok {
+		return ErrInvalidConfig
+	}
+	return c.SetBurst(burst)
+}
+
+// SetRules installs (or replaces, or clears with nil) the per-key rule
+// registry at runtime. Rules let individual keys get different quotas —
+// e.g. VIP users a higher burst — without touching the default limits.
+// Returns ErrInvalidConfig if the algorithm does not support rules.
+func (l *Limiter) SetRules(rules *RuleRegistry) error {
+	ra, ok := l.algo.(RuleAware)
+	if !ok {
+		return ErrInvalidConfig
+	}
+	l.rulesMu.Lock()
+	l.rules = rules
+	l.rulesMu.Unlock()
+	ra.SetRules(rules)
+	return nil
+}
+
+// Rules returns the currently installed rule registry (nil if none).
+func (l *Limiter) Rules() *RuleRegistry {
+	l.rulesMu.RLock()
+	defer l.rulesMu.RUnlock()
+	return l.rules
+}
+
 // cleanupLoop periodically removes expired keys from the store.
 func (l *Limiter) cleanupLoop() {
 	for {
@@ -126,8 +186,15 @@ func (l *Limiter) cleanupLoop() {
 // doCleanup performs one cleanup pass.
 // For memory store, this removes expired entries.
 // For other stores, this is a no-op (they handle expiry internally).
+// Expired per-key rules are also purged here.
 func (l *Limiter) doCleanup() {
 	if ms, ok := l.store.(*MemoryStore); ok {
 		ms.Cleanup()
+	}
+	l.rulesMu.RLock()
+	rules := l.rules
+	l.rulesMu.RUnlock()
+	if rules != nil {
+		rules.Cleanup()
 	}
 }

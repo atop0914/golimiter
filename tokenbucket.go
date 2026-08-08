@@ -20,6 +20,7 @@ type TokenBucket struct {
 	rate    float64 // tokens per second
 	burst   float64 // max tokens
 	buckets map[string]*tokenBucketState
+	rules   *RuleRegistry // optional per-key overrides
 }
 
 // tokenBucketState holds the per-key state for token bucket.
@@ -44,27 +45,35 @@ func (tb *TokenBucket) Allow(_ context.Context, key string, _ Store) (*Result, e
 	tb.mu.Lock()
 	defer tb.mu.Unlock()
 
+	// Resolve effective limits: per-key rule overrides the defaults.
+	rate, burst := tb.rate, tb.burst
+	if tb.rules != nil {
+		if r, ok := tb.rules.Lookup(key); ok {
+			rate, burst = r.Rate, float64(r.Burst)
+		}
+	}
+
 	now := time.Now()
 	state, ok := tb.buckets[key]
 
 	if !ok {
 		// First request: fill bucket to burst capacity.
 		state = &tokenBucketState{
-			tokens:     tb.burst - 1, // consume one token
+			tokens:     burst - 1, // consume one token
 			lastRefill: now,
 		}
 		tb.buckets[key] = state
 		return &Result{
 			Allowed:   true,
-			Limit:     int64(tb.burst),
+			Limit:     int64(burst),
 			Remaining: int64(state.tokens),
-			Reset:     now.Add(time.Duration(tb.burst/tb.rate) * time.Second),
+			Reset:     now.Add(time.Duration(burst/rate) * time.Second),
 		}, nil
 	}
 
 	// Refill tokens based on elapsed time.
 	elapsed := now.Sub(state.lastRefill).Seconds()
-	state.tokens = math.Min(tb.burst, state.tokens+elapsed*tb.rate)
+	state.tokens = math.Min(burst, state.tokens+elapsed*rate)
 	state.lastRefill = now
 
 	if state.tokens >= 1.0 {
@@ -72,22 +81,22 @@ func (tb *TokenBucket) Allow(_ context.Context, key string, _ Store) (*Result, e
 		state.tokens -= 1.0
 		return &Result{
 			Allowed:   true,
-			Limit:     int64(tb.burst),
+			Limit:     int64(burst),
 			Remaining: int64(state.tokens),
-			Reset:     now.Add(time.Duration((tb.burst-state.tokens)/tb.rate) * time.Second),
+			Reset:     now.Add(time.Duration((burst-state.tokens)/rate) * time.Second),
 		}, nil
 	}
 
 	// Deny: calculate retry-after.
 	deficit := 1.0 - state.tokens
-	retryAfter := time.Duration(deficit/tb.rate*1000) * time.Millisecond
+	retryAfter := time.Duration(deficit/rate*1000) * time.Millisecond
 	if retryAfter < time.Millisecond {
 		retryAfter = time.Millisecond
 	}
 
 	return &Result{
 		Allowed:    false,
-		Limit:      int64(tb.burst),
+		Limit:      int64(burst),
 		Remaining:  0,
 		Reset:      now.Add(retryAfter),
 		RetryAfter: retryAfter,
@@ -111,4 +120,36 @@ func (tb *TokenBucket) Rate() float64 {
 // Burst returns the configured burst capacity.
 func (tb *TokenBucket) Burst() int {
 	return int(tb.burst)
+}
+
+// SetRate updates the refill rate at runtime (hot reload).
+// The change takes effect atomically; existing buckets keep their
+// tokens and simply refill at the new rate from now on.
+func (tb *TokenBucket) SetRate(rate float64) error {
+	if rate <= 0 {
+		return ErrInvalidConfig
+	}
+	tb.mu.Lock()
+	tb.rate = rate
+	tb.mu.Unlock()
+	return nil
+}
+
+// SetBurst updates the burst capacity at runtime (hot reload).
+// Existing buckets are clamped to the new capacity on their next refill.
+func (tb *TokenBucket) SetBurst(burst int) error {
+	if burst < 1 {
+		return ErrInvalidConfig
+	}
+	tb.mu.Lock()
+	tb.burst = float64(burst)
+	tb.mu.Unlock()
+	return nil
+}
+
+// SetRules installs (or clears with nil) the per-key rule registry.
+func (tb *TokenBucket) SetRules(rules *RuleRegistry) {
+	tb.mu.Lock()
+	tb.rules = rules
+	tb.mu.Unlock()
 }
