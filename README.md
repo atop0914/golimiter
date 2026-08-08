@@ -27,6 +27,7 @@ The Go rate limiter ecosystem is fragmented:
 - **HTTP Middleware**: net/http, gin, echo, fiber adapters
 - **gRPC Interceptors**: Unary and streaming interceptors
 - **Per-Key Rate Limiting**: Automatic cleanup of expired keys
+- **Dynamic Configuration**: Hot-reload `SetRate`/`SetBurst` + per-key rule overrides (glob patterns, TTL)
 - **Rate Limit Headers**: X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Retry-After
 - **Observability**: Prometheus metrics, OpenTelemetry tracing
 - **Zero Dependencies**: Core package has no external dependencies
@@ -245,6 +246,73 @@ Redis rate limiters; ideal for high-throughput scenarios.
 golimiter.NewGCRA(rate float64, burst int)
 // rate: sustained requests per second, burst: max burst size
 ```
+
+## Dynamic Configuration
+
+GoLimiter supports changing limits **at runtime** without rebuilding the
+limiter — useful for rate-limit tuning, feature flags, and tiered plans.
+
+### Hot reload (`SetRate` / `SetBurst`)
+
+Every built-in algorithm implements `Configurable`, so you can update
+the global rate and burst on the fly. The change is atomic; existing
+per-key state self-corrects (token buckets refill at the new rate,
+capacities are clamped), so no state reset or limiter rebuild is needed.
+
+```go
+l, _ := golimiter.New(
+    golimiter.WithAlgorithm(golimiter.NewTokenBucket(10, 20)),
+    golimiter.WithStore(golimiter.NewMemoryStore()),
+)
+
+// Raise the global limit during a traffic surge.
+l.SetRate(100)   // 100 tokens/sec
+l.SetBurst(200)  // burst up to 200
+
+// Invalid values are rejected and leave the current config untouched.
+err := l.SetRate(0) // golimiter.ErrInvalidConfig
+```
+
+`SetRate`/`SetBurst` cost ~25 ns and can be called concurrently with
+`Allow` (race-free, verified with `-race`).
+
+### Per-key rules (`RuleRegistry`)
+
+Give individual keys their own quotas — e.g. VIP users a higher burst,
+free tier a lower rate — via a rule registry consulted on every request.
+
+```go
+rules := golimiter.NewRuleRegistry()
+rules.Set(golimiter.Rule{
+    Pattern: "vip:*", // glob: exact key, "vip:*", "user:?", "*"
+    Rate:    500,     // sustained requests/sec for matching keys
+    Burst:   1000,    // burst capacity for matching keys
+    TTL:     24 * time.Hour, // optional; 0 = never expires
+})
+
+l, _ := golimiter.New(
+    golimiter.WithAlgorithm(golimiter.NewTokenBucket(10, 20)),
+    golimiter.WithStore(golimiter.NewMemoryStore()),
+    golimiter.WithRuleRegistry(rules), // or l.SetRules(rules) later
+)
+
+l.Allow(ctx, "user:1")   // default: 10/sec
+l.Allow(ctx, "vip:42")   // rule:   500/sec, burst 1000
+```
+
+Matching order: an exact rule for the key wins, otherwise the **longest**
+matching glob pattern. Rules expire lazily on lookup and are purged by the
+limiter's cleanup loop, so a promotional rule disappears automatically:
+
+```go
+rules.Set(golimiter.Rule{Pattern: "promo:*", Rate: 100, Burst: 100,
+    TTL: 30 * time.Minute})
+```
+
+Registry operations (`Set`/`Remove`/`Lookup`/`Cleanup`) are safe for
+concurrent use and can be called while requests are being limited.
+Window-based algorithms (Sliding Window Log/Counter) use the rule's
+`Burst` as the per-window request limit.
 
 ## Storage Backends
 
