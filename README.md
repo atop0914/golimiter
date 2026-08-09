@@ -60,6 +60,70 @@ func main() {
 }
 ```
 
+## Complete Example (dynamic configuration)
+
+A full, runnable program combining per-key rules, hot reload and TTL expiry
+(mirrors `examples/dynamic-config`):
+
+```go
+package main
+
+import (
+    "context"
+    "fmt"
+    "time"
+
+    "github.com/atop0914/golimiter"
+)
+
+func main() {
+    // Base quota: 5 req/s, burst 5, in-memory store.
+    limiter, _ := golimiter.New(
+        golimiter.WithAlgorithm(golimiter.NewTokenBucket(5, 5)),
+        golimiter.WithStore(golimiter.NewMemoryStore()),
+    )
+    defer limiter.Close()
+
+    // VIP users get 100 req/s (never expires); promo users get a
+    // temporary 50 req/s boost that expires after 2 minutes.
+    rules := golimiter.NewRuleRegistry()
+    rules.Set(golimiter.Rule{Pattern: "vip:*", Rate: 100, Burst: 200})
+    rules.Set(golimiter.Rule{Pattern: "promo:*", Rate: 50, Burst: 50,
+        TTL: 2 * time.Minute})
+    limiter.SetRules(rules)
+
+    ctx := context.Background()
+
+    // During a traffic surge, raise the global limit at runtime.
+    // No rebuild, no state reset; new capacity applies on the next
+    // refill (or immediately after Reset).
+    limiter.SetRate(50)
+    limiter.SetBurst(100)
+
+    // VIP key hits its own rule: 100 req/s.
+    r, _ := limiter.Allow(ctx, "vip:42")
+    fmt.Printf("vip:42 -> allowed=%v limit=%d remaining=%d\n",
+        r.Allowed, r.Limit, r.Remaining)
+
+    // Invalid updates are rejected, leaving the config untouched.
+    if err := limiter.SetRate(0); err != nil {
+        fmt.Println("SetRate(0) rejected:", err) // golimiter.ErrInvalidConfig
+    }
+}
+```
+
+More runnable examples live under `examples/`:
+
+| Example | Demonstrates |
+|---------|--------------|
+| `examples/basic` | Simplest token bucket usage, reset and refill |
+| `examples/algorithms` | All five algorithms behind one interface |
+| `examples/perkey` | Per-user limiting with custom key extractor + callbacks |
+| `examples/dynamic-config` | Per-key rules, hot reload, rule TTL expiry |
+| `examples/hot-reload` | Ops-style quota changes, Limit/Remaining at runtime |
+
+Run any example with `go run ./examples/<name>`.
+
 ## HTTP Middleware
 
 The `middleware/http` package provides a drop-in `net/http` middleware with
@@ -224,19 +288,22 @@ golimiter.NewTokenBucket(rate float64, burst int)
 ### Sliding Window Log
 Tracks exact request timestamps. Most accurate but higher memory usage.
 ```go
-golimiter.NewSlidingWindowLog(window time.Duration, limit int64)
+golimiter.NewSlidingWindowLog(limit int64, window time.Duration)
+// limit: max requests within the window, window: sliding window duration
 ```
 
 ### Sliding Window Counter
 Hybrid approach using weighted counters. Good balance of accuracy and efficiency.
 ```go
-golimiter.NewSlidingWindowCounter(window time.Duration, limit int64)
+golimiter.NewSlidingWindowCounter(limit int64, window time.Duration)
+// limit: max requests within the window, window: sliding window duration
 ```
 
 ### Leaky Bucket
 Processes requests at a constant rate. Smooths traffic.
 ```go
-golimiter.NewLeakyBucket(rate float64, burst int)
+golimiter.NewLeakyBucket(rate float64, capacity int)
+// rate: leak rate (requests/sec), capacity: max bucket size
 ```
 
 ### GCRA (Generic Cell Rate Algorithm)
@@ -389,7 +456,7 @@ import (
 m := metrics.New(metrics.WithNamespace("myapp"))
 http.Handle("/metrics", m.Handler())
 // Wrap the limiter to record every check:
-limiter = metrics.Wrap(limiter, m)
+limiter = metrics.Wrap(limiter, m, metrics.WithAlgorithm("token_bucket"))
 // Or wire via middleware: m.HTTPMiddlewareOption("token_bucket") /
 // m.GRPCObserver("token_bucket").
 ```
@@ -405,7 +472,9 @@ under normal throttling.
 ```go
 import "github.com/atop0914/golimiter/otel"
 
-t := otel.New(limiter, otel.WithTracerProvider(tp))
+// New creates the tracer; Wrap decorates a limiter so every Allow emits a span.
+t := otel.New(otel.WithTracerProvider(tp))
+limiter = t.Wrap(limiter, otel.WithAlgorithm("token_bucket"))
 // t.HTTPMiddlewareOption("token_bucket") /
 // t.GRPCObserver("token_bucket") plug into the middleware.
 ```
@@ -442,6 +511,46 @@ BenchmarkTokenBucket_Allow-2          5269581    286 ns/op    64 B/op    1 alloc
 BenchmarkTokenBucket_AllowParallel-2  2510548    535 ns/op    77 B/op    2 allocs/op
 BenchmarkMemoryStore_Increment-2      4146129    309 ns/op    13 B/op    1 allocs/op
 ```
+
+## Changelog
+
+### v0.6.0 (unreleased)
+- **Examples**: add `examples/dynamic-config` (per-key rules + hot reload +
+  TTL expiry) and `examples/hot-reload` (runtime quota changes)
+- **Docs**: fix constructor signatures in README
+  (`NewSlidingWindowLog`/`NewSlidingWindowCounter` argument order,
+  `NewLeakyBucket` parameter name); correct `otel.New` usage
+- **Docs**: add full dynamic-configuration example and examples index
+
+### v0.5.0
+- **Dynamic configuration**: `SetRate`/`SetBurst` hot reload on every
+  algorithm (`Configurable`), atomic, race-free with `Allow`
+- **Per-key rules**: `RuleRegistry` with glob patterns (`vip:*`, `user:?`),
+  longest-pattern-wins matching, TTL expiry and lazy cleanup
+- Integration with callbacks, HTTP/gRPC middleware
+
+### v0.4.0
+- **Observability**: `metrics` submodule (Prometheus: requests, blocked,
+  duration histogram) and `otel` submodule (per-check tracing spans)
+- Result-observer hooks in HTTP and gRPC middleware so blocked requests
+  are observed too
+
+### v0.3.0
+- **Redis store** (`store/redis`, nested module): atomic Lua increment,
+  TTL refresh, JSON/gob encoding, `redis.UniversalClient` support
+
+### v0.2.0
+- **Middleware**: `net/http` middleware with `X-RateLimit-*` headers and
+  `Retry-After`; adapters for Gin, Echo, Fiber (nested modules)
+- **gRPC interceptors**: unary + streaming, `ResourceExhausted` with
+  `RetryInfo` status detail and pushback trailer
+
+### v0.1.0
+- Core interfaces: `Algorithm`, `Store`, `KeyExtractor`, `Limiter`
+- Algorithms: Token Bucket, Sliding Window Log, Sliding Window Counter,
+  Leaky Bucket, GCRA
+- In-memory store with TTL + cleanup; per-key rate limiting; callbacks
+- Cross-algorithm comparison benchmarks (~250 ns/op allowed path)
 
 ## License
 
