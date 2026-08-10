@@ -32,6 +32,30 @@ The Go rate limiter ecosystem is fragmented:
 - **Observability**: Prometheus metrics, OpenTelemetry tracing
 - **Zero Dependencies**: Core package has no external dependencies
 
+## Installation
+
+GoLimiter requires Go 1.25 or later.
+
+```bash
+# Core package: all algorithms + in-memory store + HTTP middleware
+go get github.com/atop0914/golimiter@v1.0.0
+
+# Optional submodules
+go get github.com/atop0914/golimiter/store/redis@v1.0.0        # Redis backend
+go get github.com/atop0914/golimiter/metrics@v1.0.0            # Prometheus metrics
+go get github.com/atop0914/golimiter/otel@v1.0.0               # OpenTelemetry tracing
+go get github.com/atop0914/golimiter/middleware/gin@v1.0.0     # Gin adapter
+go get github.com/atop0914/golimiter/middleware/echo@v1.0.0    # Echo adapter
+go get github.com/atop0914/golimiter/middleware/fiber@v1.0.0   # Fiber adapter
+go get github.com/atop0914/golimiter/middleware/grpc@v1.0.0    # gRPC interceptors
+```
+
+Import the root package as `golimiter`:
+
+```go
+import "github.com/atop0914/golimiter"
+```
+
 ## Quick Start
 
 ```go

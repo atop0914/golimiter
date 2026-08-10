@@ -57,10 +57,10 @@ type Metrics struct {
 
 // options configures a Metrics instance.
 type options struct {
-	namespace  string
-	subsystem  string
+	namespace   string
+	subsystem   string
 	constLabels prometheus.Labels
-	buckets    []float64
+	buckets     []float64
 }
 
 // Option configures a Metrics instance.
