@@ -13,8 +13,6 @@ linters:
     - ineffassign
     - staticcheck
     - unused
-    - gofmt
-    - goimports
     - misspell
     - unconvert
     - usestdlibvars
@@ -27,17 +25,28 @@ linters:
     staticcheck:
       checks: ["all"]
 
-issues:
-  # Test files: skipping error checks is idiomatic in table-driven tests.
-  exclude-rules:
-    - path: _test\.go
-      linters:
-        - errcheck
-    # Examples are meant to be read, not linted to death.
-    - path: examples/
-      linters:
-        - errcheck
-        - govet
-    - path: internal/version/
-      linters:
-        - unused
+  exclusions:
+    # Test files: skipping error checks is idiomatic in table-driven tests.
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+      # Empty-branch checks (SA9003) may be used intentionally in tests to
+      # document an invariant without asserting on it.
+      - path: _test\.go
+        linters:
+          - staticcheck
+        text: "SA9003:"
+      # Examples are meant to be read, not linted to death.
+      - path: examples/
+        linters:
+          - errcheck
+          - govet
+      - path: internal/version/
+        linters:
+          - unused
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
