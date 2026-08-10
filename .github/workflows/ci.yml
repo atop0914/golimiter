@@ -61,7 +61,10 @@ jobs:
 
       - uses: golangci/golangci-lint-action@v7
         with:
-          version: v2.1
+          # Project targets go 1.25.6; golangci-lint releases below v2.9.0
+          # are built with Go <= 1.25.5 (go1.24) and refuse to lint a higher
+          # Go target. Pin a recent minor line built with go1.26+.
+          version: v2.11
 
   bench:
     name: Benchmark smoke
