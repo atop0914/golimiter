@@ -1,0 +1,43 @@
+# golangci-lint configuration for GoLimiter.
+# Docs: https://golangci-lint.run/usage/configuration/
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    - gofmt
+    - goimports
+    - misspell
+    - unconvert
+    - usestdlibvars
+
+  settings:
+    errcheck:
+      # check for missing error handling on type assertions and map lookups too
+      check-type-assertions: true
+      check-blank: false
+    staticcheck:
+      checks: ["all"]
+
+issues:
+  # Test files: skipping error checks is idiomatic in table-driven tests.
+  exclude-rules:
+    - path: _test\.go
+      linters:
+        - errcheck
+    # Examples are meant to be read, not linted to death.
+    - path: examples/
+      linters:
+        - errcheck
+        - govet
+    - path: internal/version/
+      linters:
+        - unused

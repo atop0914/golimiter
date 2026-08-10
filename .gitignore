@@ -5,6 +5,7 @@
 *.so
 *.dylib
 golimiter
+bin/
 
 # Test binary
 *.test

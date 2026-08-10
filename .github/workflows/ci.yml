@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: Test (Go ${{ matrix.go-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        go-version: ['1.25', '1.26']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go-version }}
+          cache: true
+
+      # Root module + every optional submodule (metrics, otel, store/redis,
+      # middleware/{gin,echo,fiber,grpc}). Submodules reference the root via
+      # relative replace directives, so a plain checkout is sufficient.
+      - name: Test all modules (-short -race)
+        run: |
+          set -e
+          for mod in . metrics otel store/redis middleware/gin middleware/echo middleware/fiber middleware/grpc; do
+            echo "==> go test -short -race $mod"
+            (cd "$mod" && go test -short -race -count=1 ./...)
+          done
+
+      - name: Vet all modules
+        run: |
+          set -e
+          for mod in . metrics otel store/redis middleware/gin middleware/echo middleware/fiber middleware/grpc; do
+            echo "==> go vet $mod"
+            (cd "$mod" && go vet ./...)
+          done
+
+      - name: Build all modules
+        run: |
+          set -e
+          for mod in . metrics otel store/redis middleware/gin middleware/echo middleware/fiber middleware/grpc; do
+            echo "==> go build $mod"
+            (cd "$mod" && go build ./...)
+          done
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+
+      - uses: golangci/golangci-lint-action@v6
+        with:
+          version: v2.1
+
+  bench:
+    name: Benchmark smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+
+      # Quick benchmark smoke test: every benchmark must at least run and
+      # produce an allocation count. -benchtime=1x keeps it fast.
+      - name: Benchmark smoke (root module)
+        run: go test -short -run='^$' -bench=. -benchtime=1x -benchmem ./...
